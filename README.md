@@ -440,3 +440,51 @@ copies
     Виданих до змін: 6
     Виданих після змін: 7
     У знімку лишилось: 7
+
+### Додаткове завдання (лабораторна 7)
+
+    dotnet run --project src/Cli -f net10.0 -- report-join
+    dotnet run --project src/Cli -f net10.0 -- report-popular
+    dotnet run --project src/Cli -f net10.0 -- report-query
+    dotnet run --project src/Cli -f net10.0 -c Release -- report-bench
+
+**1. `Join` / `GroupJoin` у зведені DTO.**
+- `OverdueWithTitles(readers, copies, today)`: `Join` прострочених видач з примірниками за `CopyId`; DTO
+  `OverdueDetail` додає до рядка звіту назву книги (`report-join`).
+- `PopularBooks(readers, copies, n)`: `GroupJoin` примірників з видачами (скільки видач у кожного примірника),
+  далі `GroupBy` за ISBN і топ-N; DTO `BookLoansLine` (`report-popular`).
+
+**2. Власний метод-розширення `TopBy`** (`Reports/EnumerableExtensions.cs`):
+
+```csharp
+public static IEnumerable<T> TopBy<T>(
+    this IEnumerable<T> source, Func<T, int> keySelector, int n, Func<T, string> tieBreaker) =>
+    source.OrderByDescending(keySelector).ThenBy(tieBreaker, StringComparer.Ordinal).Take(n);
+```
+
+Другий ключ `tieBreaker` обов'язковий, щоб топ-N лишався детермінованим. Використано у двох звітах: `TopReaders`
+(`readers.TopBy(r => r.Loans.Count, n, r => r.Id)`) і `PopularBooks`. Виведення `report-top` не змінилося.
+
+**3. Синтаксис запитів.** `ByPublisherQuery` — той самий звіт, що й `ByPublisher`, у вигляді
+`from c in copies group c by Publisher(c.Isbn) into g orderby g.Count() descending, g.Key select new GroupSummary(...)`.
+`report-query` друкує результат і перевіряє, що обидва варіанти дають однаковий список (`True`).
+*Порівняння:* запитний синтаксис читається як SQL і зручний для `group … into`, `let` і `join`, але не дозволяє
+передати компаратор у `GroupBy`/`orderby` (ключі порівнюються за замовчуванням) і не покриває всі оператори
+(`Take`, `ToList` усе одно викликаються як методи). Методний синтаксис довший, зате гнучкіший (компаратори,
+`ThenBy(..., StringComparer.Ordinal)`, будь-який оператор), тому в основних звітах використано його.
+
+**4. Вимірювання `Stopwatch`** (`ReportBenchmark`, підкоманда `report-bench`): 100 000 згенерованих (seed = 42)
+примірників, 50 видавців, звіт «за видавцем»; один прогрів і середнє за 5 запусків. Три запуски в Release
+(мілісекунди, залежать від машини):
+
+| Варіант | Запуск 1 | Запуск 2 | Запуск 3 |
+|---------|---------:|---------:|---------:|
+| A: один `ToList` наприкінці | 35,0 | 22,7 | 26,4 |
+| B: `ToList` після кожного кроку | 21,8 | 27,6 | 22,1 |
+| C: запит перебрано двічі (`Count()` + `ToList()`) | 56,4 | 57,4 | 58,0 |
+| D: `ToList` один раз, `Count` по списку | 27,9 | 26,5 | 31,8 |
+
+Висновок: різниця між A, B і D лежить у межах розкиду між запусками, тож `ToList` у середині ланцюжка
+на цих даних помітної вартості не додає (тут лише 50 груп, проміжні колекції малі). Варіант C стабільно
+приблизно вдвічі повільніший: запит без `ToList` виконується заново при кожному перебиранні. Тому результат,
+який використовується повторно, варто матеріалізувати один раз.

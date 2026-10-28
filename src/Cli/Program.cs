@@ -391,8 +391,39 @@ int RunReport(string command)
         case "report-lazy":
             RunLazyDemo(reportService);
             break;
+        case "report-join":
+            IReadOnlyList<OverdueDetail> details = ReportService.OverdueWithTitles(
+                reportService.AllReaders(), reportService.All(), DateOnly.FromDateTime(DateTime.Today));
+            if (details.Count == 0)
+                Console.WriteLine("  (прострочених немає)");
+            foreach (OverdueDetail d in details)
+                Console.WriteLine($"  {d.ReaderName,-24} {d.CopyId,-8} {d.Title,-36} до {d.DueDate:yyyy-MM-dd}  {d.DaysOverdue,3} дн.");
+            break;
+        case "report-popular":
+            IReadOnlyList<BookLoansLine> popular = ReportService.PopularBooks(
+                reportService.AllReaders(), reportService.All(), 5);
+            if (popular.Count == 0)
+                Console.WriteLine("  (порожньо)");
+            foreach (BookLoansLine b in popular)
+                Console.WriteLine($"  {b.Title,-36} {b.Isbn,-18} примірників: {b.Copies,2}  видач: {b.LoansCount,2}");
+            break;
+        case "report-query":
+            IReadOnlyList<GroupSummary> byMethod = ReportService.ByPublisher(reportService.All());
+            IReadOnlyList<GroupSummary> bySyntax = ReportService.ByPublisherQuery(reportService.All());
+            foreach (GroupSummary g in bySyntax)
+                Console.WriteLine($"  {g.Key,-18} примірників: {g.Count,3}  виданих: {g.IssuedCount,3}");
+            Console.WriteLine($"  Методний і запитний синтаксис дали однаковий результат: {byMethod.SequenceEqual(bySyntax)}");
+            break;
+        case "report-bench":
+            const int benchCount = 100_000;
+            Console.WriteLine($"  Генерація {benchCount:N0} примірників...");
+            IReadOnlyList<BookCopy> generated = ReportBenchmark.Generate(benchCount);
+            foreach (BenchResult r in ReportBenchmark.Run(generated))
+                Console.WriteLine($"  {r.Name,-48} {r.Milliseconds,8:F1} мс  (груп: {r.Rows})");
+            break;
         default:
-            Console.WriteLine("report-top | report-overdue | report-groups | report-sum | report-lazy");
+            Console.WriteLine("report-top | report-overdue | report-groups | report-sum | report-lazy | " +
+                "report-join | report-popular | report-query | report-bench");
             return 1;
     }
 

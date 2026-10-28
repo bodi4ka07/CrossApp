@@ -27,9 +27,7 @@ public static class ReportService
     // 2) топ-N зі стабільним порядком: другий ключ — унікальний Id читача
     public static IReadOnlyList<ReaderLine> TopReaders(IEnumerable<Reader> readers, int n) =>
         readers
-            .OrderByDescending(r => r.Loans.Count)
-            .ThenBy(r => r.Id, StringComparer.Ordinal)
-            .Take(n)
+            .TopBy(r => r.Loans.Count, n, r => r.Id) // власний метод-розширення: спадання + другий ключ + Take
             .Select(r => new ReaderLine(r.Id, r.FullName, r.Loans.Count, r.OpenLoansCount))
             .ToList();
 
@@ -58,6 +56,42 @@ public static class ReportService
         return (list.Count, list.Count(c => c.IsIssued), perTitle.Average(), perTitle.Max());
     }
 
+    // Додатково 1: Join видач з примірниками → зведений DTO (прострочена видача + назва книги)
+    public static IReadOnlyList<OverdueDetail> OverdueWithTitles(
+        IEnumerable<Reader> readers, IEnumerable<BookCopy> copies, DateOnly today) =>
+        OverdueLoans(readers, today)
+            .Join(copies,
+                line => line.CopyId,
+                copy => copy.Id,
+                (line, copy) => new OverdueDetail(line.ReaderName, line.CopyId, copy.Title, line.DueDate, line.DaysOverdue),
+                StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+    // Додатково 1 + 2: GroupJoin примірників з видачами, потім групування за книгою і TopBy
+    public static IReadOnlyList<BookLoansLine> PopularBooks(
+        IEnumerable<Reader> readers, IEnumerable<BookCopy> copies, int n) =>
+        copies
+            .GroupJoin(readers.SelectMany(r => r.Loans),
+                copy => copy.Id,
+                loan => loan.CopyId,
+                (copy, loans) => new { copy.Isbn, copy.Title, Loans = loans.Count() },
+                StringComparer.OrdinalIgnoreCase)
+            .GroupBy(x => x.Isbn, StringComparer.OrdinalIgnoreCase)
+            .Select(g => new BookLoansLine(g.Key, g.First().Title, g.Count(), g.Sum(x => x.Loans)))
+            .TopBy(b => b.LoansCount, n, b => b.Isbn)
+            .ToList();
+
+    // Додатково 3: той самий звіт ByPublisher у синтаксисі запитів (from ... group ... into ...)
+    public static IReadOnlyList<GroupSummary> ByPublisherQuery(IEnumerable<BookCopy> copies)
+    {
+        var query =
+            from c in copies
+            group c by Publisher(c.Isbn) into g
+            orderby g.Count() descending, g.Key
+            select new GroupSummary(g.Key, g.Count(), g.Count(c => c.IsIssued));
+        return query.ToList();
+    }
+
     /// <summary>
     /// Лише для демо відкладеного виконання: НАВМИСНО повертає незавершений запит (IEnumerable),
     /// а не список. Запит виконується під час перебирання або виклику Count()/ToList(), і щоразу заново.
@@ -66,7 +100,7 @@ public static class ReportService
     public static IEnumerable<BookCopy> IssuedQuery(IEnumerable<BookCopy> source) =>
         source.Where(c => c.IsIssued);
 
-    private static string Publisher(string isbn)
+    internal static string Publisher(string isbn)
     {
         int cut = isbn.LastIndexOf('-');
         return cut > 0 ? isbn[..cut] : isbn;
