@@ -93,14 +93,14 @@ public sealed class Loan
         };
 
         if (!allowed)
-            throw new InvalidOperationException(
+            throw new DomainException(
                 $"Видача {Id}: перехід {Status} → {target} неможливий");
     }
 
     private void EnsureSameCopy(BookCopy copy)
     {
         if (copy.Id != CopyId)
-            throw new InvalidOperationException(
+            throw new DomainException(
                 $"Видача {Id} оформлена на примірник {CopyId}, а передано {copy.Id}");
     }
 

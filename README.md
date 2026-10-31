@@ -102,18 +102,18 @@ net8.0 і net10.0).
 | 2 | ISBN не може бути порожнім | `ArgumentException` | `BookCopy.Create` |
 | 3 | Назва книги не може бути порожньою | `ArgumentException` | `BookCopy.Create` |
 | 4 | Електронна адреса читача містить `@` | `ArgumentException` | `Reader.Register` |
-| 5 | Виданий примірник не можна видати повторно | `InvalidOperationException` | `BookCopy.Issue` |
-| 6 | Невиданий примірник не можна повернути | `InvalidOperationException` | `BookCopy.Return` |
+| 5 | Виданий примірник не можна видати повторно | `DomainException` | `BookCopy.Issue` |
+| 6 | Невиданий примірник не можна повернути | `DomainException` | `BookCopy.Return` |
 | 7 | Дата повернення не раніше дати видачі | `ArgumentOutOfRangeException` | `Loan.Close`, `Loan.Restore` |
-| 8 | Дозволені лише переходи `Active → Returned` і `Active → Cancelled` | `InvalidOperationException` | `Loan.EnsureTransition` |
-| 9 | Повертати можна лише той примірник, на який оформлено видачу | `InvalidOperationException` | `Loan.EnsureSameCopy` |
+| 8 | Дозволені лише переходи `Active → Returned` і `Active → Cancelled` | `DomainException` | `Loan.EnsureTransition` |
+| 9 | Повертати можна лише той примірник, на який оформлено видачу | `DomainException` | `Loan.EnsureSameCopy` |
 | 10 | Стан видачі узгоджений із датою повернення | `ArgumentException` | `Loan.Restore` |
 | 11 | Стан у DTO має бути відомим значенням `LoanStatus` | `ArgumentException` | `Loan.FromDto` |
-| 12 | Читач не може мати більше 5 відкритих видач | `InvalidOperationException` | `Reader.TakeLoan` |
-| 13 | Закрити чужу видачу неможливо | `InvalidOperationException` | `Reader.ReturnLoan` |
+| 12 | Читач не може мати більше 5 відкритих видач | `DomainException` | `Reader.TakeLoan` |
+| 13 | Закрити чужу видачу неможливо | `DomainException` | `Reader.ReturnLoan` |
 
 `Argument*` — некоректний вхідний аргумент сам по собі;
-`InvalidOperationException` — аргументи коректні, але операція заборонена
+`DomainException` — аргументи коректні, але операція заборонена
 в поточному стані об'єкта.
 
 ### Демонстрація
@@ -142,7 +142,7 @@ net8.0 і net10.0).
 булевих прапорців. Допустимі переходи перевіряє один switch expression у
 `Loan.EnsureTransition`: з `Active` можна перейти в `Returned` (повернення)
 або в `Cancelled` (помилково оформлену видачу скасовано), будь-який інший перехід —
-`InvalidOperationException` із назвами обох станів у повідомленні. Той самий
+`DomainException` із назвами обох станів у повідомленні. Той самий
 підхід у `Loan.Restore` стежить, щоб стан узгоджувався з датою повернення:
 `Returned` без дати (чи `Active` з датою) — зіпсований запис, а не коректна сутність.
 
@@ -185,7 +185,7 @@ net8.0 і net10.0).
 
 Сервіс `LendingService`: `AddBook`, `RegisterReader`, `IssueCopy`, `ReturnCopy`,
 `All`, `Find`. Відсутній читач чи примірник перетворюється на
-`InvalidOperationException` через `?? throw`.
+`DomainException` через `?? throw`.
 
 ### 2. Дві реалізації
 
@@ -255,9 +255,9 @@ Console.WriteLine($"Сховище: {store.GetType().Name}");
     Усього примірників у сховищі: 21; останні 3: ...
 
     === Сценарій 2: відмови ===
-      неіснуючий читач: InvalidOperationException — Немає читача з id=R-999.
-      неіснуючий примірник: InvalidOperationException — Немає примірника з id=C-999.
-      повернення без відкритої видачі: InvalidOperationException — У читача ... немає відкритої видачі примірника ...
+      неіснуючий читач: DomainException — Немає читача з id=R-999.
+      неіснуючий примірник: DomainException — Немає примірника з id=C-999.
+      повернення без відкритої видачі: DomainException — У читача ... немає відкритої видачі примірника ...
       дубль id примірника: InvalidOperationException — Примірник з id=... уже існує.
 
 З `--file` перший рядок: `Сховище: FileLibraryStore`, далі `Файл: <шлях до library.json>`.
@@ -488,3 +488,76 @@ public static IEnumerable<T> TopBy<T>(
 на цих даних помітної вартості не додає (тут лише 50 груп, проміжні колекції малі). Варіант C стабільно
 приблизно вдвічі повільніший: запит без `ToList` виконується заново при кожному перебиранні. Тому результат,
 який використовується повторно, варто матеріалізувати один раз.
+
+## Лабораторна 8: async/await, скасування, доменні винятки, unit-тести
+
+    src/Core/DomainException.cs                  # виняток бізнес-правил
+    src/Core/Abstractions/IBookImporter.cs       # асинхронний контракт імпорту
+    src/Core/Storage/JsonBookImporter.cs         # async-читання JSON
+    src/Core/Services/LendingService.cs          # ImportAsync(importer, path, ct)
+    tests/Core.Tests/                            # xUnit, посилається лише на Core (не на Cli)
+
+**Що стало асинхронним і чому.** Лише імпорт каталогу: це справжній файловий ввід-вивід, який може
+тривати довго і який користувач захоче скасувати. `FileStream(useAsync: true)` і `DeserializeAsync`,
+без `Task.Run`. Сховища, звіти й сервісні операції залишились синхронними: вони працюють із пам'яттю
+(`FileLibraryStore.Flush` теж міг би стати асинхронним, але ця лаба цього не вимагає).
+
+**Скасування.** Токен створює Cli (`CancellationTokenSource`: Ctrl+C через `Console.CancelKeyPress` або
+`--cancel-after <мс>`), а перевіряють його `ImportAsync` і `LoadAsync`: на початку, перед відкриттям файлу
+(щоб уже скасований токен не давав «файл не знайдено»), і в кожній ітерації циклу
+(`ThrowIfCancellationRequested`). Ланцюжок: Cli → `ImportAsync(ct)` → `LoadAsync(ct)` → `DeserializeAsync(ct)`.
+`OperationCanceledException` — очікуване скасування, а не збій, тому в Cli вона має окремий `catch` першою.
+
+```csharp
+await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
+    FileShare.Read, 4096, useAsync: true);
+List<BookDto> dtos = await JsonSerializer.DeserializeAsync<List<BookDto>>(stream, Options, ct)
+    ?? throw new DomainException($"Файл {Path.GetFileName(path)} не містить списку.");
+for (int i = 0; i < dtos.Count; i++)
+{
+    ct.ThrowIfCancellationRequested();
+    try { result.Add(BookCopy.FromBookDto(dtos[i])); }
+    catch (ArgumentException ex) { throw new DomainException($"Запис {i + 1}: {ex.Message}", ex); }
+}
+```
+
+**`DomainException` і `ArgumentException`.** `DomainException` — порушення бізнес-правила: аргументи самі по
+собі коректні, але операція заборонена станом предметної області (повторна видача виданого примірника,
+повернення невиданого, ліміт 5 видач, чужа видача, неіснуючий читач чи примірник у сервісі).
+`ArgumentException` — некоректний аргумент сам по собі (порожній ISBN, email без `@`). Технічні помилки
+(`IOException`, `JsonException`) не маскуються: `FileNotFoundException` і `JsonException` ловить Cli окремо.
+При обгортанні `ArgumentException` у `DomainException` (запис №N файлу) початковий виняток зберігається
+в `InnerException`. Повторення id у сховищі (`InvalidOperationException`) лишається технічною перевіркою колекції.
+
+### Запуск
+
+    dotnet run --project src/Cli -f net10.0 -- --import-async                    # data/sample.json → «Імпортовано записів: 3»
+    dotnet run --project src/Cli -f net10.0 -- --import-async --file             # двічі: 3, потім 0 (імпорт ідемпотентний)
+    dotnet run --project src/Cli -f net10.0 -- --import-async --generate 2000000 --cancel-after 150
+                                                                                 # «Імпорт скасовано.»
+    dotnet run --project src/Cli -f net10.0 -- --import-async <шлях.json>        # поганий файл → «Дані відхилено: Запис N: …»
+
+`--generate N` створює великий тимчасовий JSON (видаляється у `finally`), щоб було що скасовувати. Під час
+звичайного імпорту можна натиснути Ctrl+C: буде те саме повідомлення, без стектрейсу.
+
+### Тести
+
+    dotnet test                       # або: dotnet test tests/Core.Tests
+
+13 тестів, диск не використовується (сховище `InMemoryLibraryStore`; два тести мають тимчасовий файл у
+`Path.GetTempPath()`, який видаляється у `finally`), жодних посилань на Cli. Дані тестів — `TestData`.
+
+| Тест | Що перевіряє | Очікуваний результат |
+|------|--------------|----------------------|
+| `IssueCopy_WhenAlreadyIssued_Throws_AndKeepsState` | повторна видача | `DomainException`, стан примірника й читачів не змінився |
+| `Return_WhenNotIssued_ThrowsDomainException` | повернення невиданого | `DomainException` |
+| `AddBook_RaisesChangedExactlyOnce` | подія | рівно одна подія `BookAdded` |
+| `IssueCopy_WhenFails_RaisesNoEvent` | відмова не дає подію | 0 подій |
+| `OverdueLoans_CountsOnlyPastDue` (`Theory`, 3 набори) | звіт на кількох наборах | 1, 2 і 0 прострочених |
+| `TopReaders_IsDeterministic` / `..DoesNotDependOnSourceOrder` | другий ключ топ-N | порядок `R-A, R-B, R-C` |
+| `Totals_OnEmptySource_ReturnsZeros` | порожнє джерело | нулі, без винятку |
+| `ImportAsync_WhenAlreadyCancelled_Throws` | скасування | `OperationCanceledException` |
+| `ImportAsync_WithBadRecord_ThrowsDomainException_WithRecordNumber` | поганий запис | `DomainException` з «Запис 2» і `inner` |
+| `ImportAsync_SkipsExistingIds_AndRaisesEventPerAddedRecord` | ідемпотентність і події | 2, потім 0 доданих; 2 події |
+
+Тест події не потребує ні консолі, ні диска: достатньо підписатися на `Changed` і порахувати аргументи.

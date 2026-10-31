@@ -48,7 +48,7 @@ public sealed class Reader
         ArgumentNullException.ThrowIfNull(copy);
 
         if (OpenLoansCount >= MaxOpenLoans)
-            throw new InvalidOperationException(
+            throw new DomainException(
                 $"Читач {FullName} ({Id}) уже має {OpenLoansCount} відкритих видач, " +
                 $"ліміт — {MaxOpenLoans}");
 
@@ -62,7 +62,7 @@ public sealed class Reader
         ArgumentNullException.ThrowIfNull(loan);
 
         if (!_loans.Contains(loan))
-            throw new InvalidOperationException(
+            throw new DomainException(
                 $"Видача {loan.Id} не належить читачеві {Id}");
 
         loan.Close(copy, returnedOn);

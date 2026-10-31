@@ -22,6 +22,10 @@ if (args.Contains("--extra"))
     return 0;
 }
 
+// Лабораторна 8: асинхронний імпорт зі скасуванням (Ctrl+C або --cancel-after <мс>).
+if (args.Contains("--import-async"))
+    return await RunImportAsync();
+
 // Лабораторна 7: підкоманди звітів. Прапорці (--file, --cache) назвою звіту не вважаються.
 string? reportCommand = args.FirstOrDefault(a => !a.StartsWith("--"));
 if (reportCommand is not null && reportCommand.StartsWith("report-"))
@@ -460,4 +464,77 @@ void RunLazyDemo(LendingService lazyService)
     List<BookCopy> snapshot = query.ToList(); // результат зафіксовано
     source.Clear();
     Console.WriteLine($"У знімку лишилось: {snapshot.Count}"); // не змінюється
+}
+
+// Лабораторна 8: асинхронний імпорт каталогу видань зі скасуванням.
+// -- --import-async [шлях.json] [--cancel-after <мс>] [--generate <кількість>] [--file]
+async Task<int> RunImportAsync()
+{
+    ILibraryStore importStore = StoreFactory.Create(args);
+    var importService = new LendingService(importStore);
+
+    using var cts = new CancellationTokenSource();
+    Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
+
+    int cancelAt = Array.IndexOf(args, "--cancel-after");
+    if (cancelAt >= 0 && cancelAt + 1 < args.Length && int.TryParse(args[cancelAt + 1], out int cancelMs))
+        cts.CancelAfter(TimeSpan.FromMilliseconds(cancelMs));
+
+    int pathAt = Array.IndexOf(args, "--import-async") + 1;
+    string importPath = pathAt < args.Length && !args[pathAt].StartsWith("--")
+        ? args[pathAt]
+        : Path.Combine("data", "sample.json");
+
+    // Для демо скасування: згенерувати великий тимчасовий файл (видаляється у finally).
+    string? generatedPath = null;
+    int generateAt = Array.IndexOf(args, "--generate");
+    int generateCount = generateAt >= 0 && generateAt + 1 < args.Length && int.TryParse(args[generateAt + 1], out int n) ? n : 0;
+
+    try
+    {
+        if (generateCount > 0)
+        {
+            generatedPath = Path.Combine(Path.GetTempPath(), $"books-{Guid.NewGuid():N}.json");
+            await using (var output = new FileStream(generatedPath, FileMode.Create, FileAccess.Write,
+                FileShare.None, 4096, useAsync: true))
+            {
+                IEnumerable<BookDto> generated = Enumerable.Range(1, generateCount).Select(i =>
+                    new BookDto($"G-{i:000000}", $"978-966-{i % 50:00}-{i % 10}", $"Книга {i}", 2000 + i % 25));
+                await System.Text.Json.JsonSerializer.SerializeAsync(output, generated, cancellationToken: cts.Token);
+            }
+
+            importPath = generatedPath;
+            Console.WriteLine($"Згенеровано {generateCount:N0} записів у тимчасовому файлі.");
+        }
+
+        int added = await importService.ImportAsync(new JsonBookImporter(), importPath, cts.Token);
+        Console.WriteLine($"Сховище: {importStore.GetType().Name}");
+        Console.WriteLine($"Імпортовано записів: {added}");
+        return 0;
+    }
+    catch (OperationCanceledException)
+    {
+        Console.WriteLine("Імпорт скасовано.");
+        return 2;
+    }
+    catch (DomainException ex)
+    {
+        Console.WriteLine($"Дані відхилено: {ex.Message}");
+        return 1;
+    }
+    catch (FileNotFoundException)
+    {
+        Console.WriteLine($"Файл не знайдено: {Path.GetFullPath(importPath)}");
+        return 1;
+    }
+    catch (System.Text.Json.JsonException ex)
+    {
+        Console.WriteLine($"Файл пошкоджено (не JSON): {ex.Message}");
+        return 1;
+    }
+    finally
+    {
+        if (generatedPath is not null && File.Exists(generatedPath))
+            File.Delete(generatedPath);
+    }
 }

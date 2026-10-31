@@ -47,9 +47,9 @@ public sealed class LendingService(ILibraryStore store, IEnumerable<INotificatio
     public Loan IssueCopy(string readerId, string copyId, DateOnly issuedOn)
     {
         Reader reader = _store.GetReader(readerId)
-            ?? throw new InvalidOperationException($"Немає читача з id={readerId}.");
+            ?? throw new DomainException($"Немає читача з id={readerId}.");
         BookCopy copy = _store.GetCopy(copyId)
-            ?? throw new InvalidOperationException($"Немає примірника з id={copyId}.");
+            ?? throw new DomainException($"Немає примірника з id={copyId}.");
 
         Loan loan = reader.TakeLoan(NewId("L"), copy, issuedOn); // перевірки лімітів і стану — в домені
         _store.UpdateCopy(copy);
@@ -61,17 +61,40 @@ public sealed class LendingService(ILibraryStore store, IEnumerable<INotificatio
     public void ReturnCopy(string readerId, string copyId, DateOnly returnedOn)
     {
         Reader reader = _store.GetReader(readerId)
-            ?? throw new InvalidOperationException($"Немає читача з id={readerId}.");
+            ?? throw new DomainException($"Немає читача з id={readerId}.");
         BookCopy copy = _store.GetCopy(copyId)
-            ?? throw new InvalidOperationException($"Немає примірника з id={copyId}.");
+            ?? throw new DomainException($"Немає примірника з id={copyId}.");
         Loan loan = reader.FindOpenLoan(copyId)
-            ?? throw new InvalidOperationException(
+            ?? throw new DomainException(
                 $"У читача {readerId} немає відкритої видачі примірника {copyId}.");
 
         reader.ReturnLoan(loan, copy, returnedOn);
         _store.UpdateCopy(copy);
         _store.UpdateReader(reader);
         OnChanged(copy.Id, LibraryChangeKind.CopyReturned, reader.Id);
+    }
+
+    /// <summary>
+    /// Асинхронний імпорт каталогу: імпортер приходить параметром (ручний DI), кожен доданий запис
+    /// піднімає подію BookAdded. Уже наявні id пропускаються, тож повторний імпорт нічого не дублює.
+    /// </summary>
+    public async Task<int> ImportAsync(IBookImporter importer, string path, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(importer);
+        ct.ThrowIfCancellationRequested();
+
+        IReadOnlyList<BookCopy> items = await importer.LoadAsync(path, ct);
+        int added = 0;
+        foreach (BookCopy item in items)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (_store.GetCopy(item.Id) is not null) continue; // ідемпотентність імпорту
+            _store.AddCopy(item);
+            OnChanged(item.Id, LibraryChangeKind.BookAdded);
+            added++;
+        }
+
+        return added;
     }
 
     public IReadOnlyList<BookCopy> All() => _store.ListCopies();

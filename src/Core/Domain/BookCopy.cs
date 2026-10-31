@@ -37,7 +37,7 @@ public sealed class BookCopy
     public void Issue()
     {
         if (IsIssued)
-            throw new InvalidOperationException(
+            throw new DomainException(
                 $"Примірник {Id} ({Title}) вже виданий, повторна видача неможлива");
 
         IsIssued = true;
@@ -46,7 +46,7 @@ public sealed class BookCopy
     public void Return()
     {
         if (!IsIssued)
-            throw new InvalidOperationException(
+            throw new DomainException(
                 $"Примірник {Id} ({Title}) не виданий, повертати нічого");
 
         IsIssued = false;
