@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Core.Abstractions;
 using Core.Domain;
@@ -10,7 +11,7 @@ namespace Core.Storage;
 /// (FileStream з useAsync), без Task.Run. Поганий запис → DomainException з номером запису;
 /// технічні помилки (IOException, JsonException) не маскуються.
 /// </summary>
-public sealed class JsonBookImporter : IBookImporter
+public sealed class JsonBookImporter : IBookImporter, IBookStreamImporter
 {
     private static readonly JsonSerializerOptions Options = new() { PropertyNameCaseInsensitive = true };
 
@@ -29,21 +30,46 @@ public sealed class JsonBookImporter : IBookImporter
         for (int i = 0; i < dtos.Count; i++)
         {
             ct.ThrowIfCancellationRequested();
-
-            BookDto? dto = dtos[i];
-            if (dto is null)
-                throw new DomainException($"Запис {i + 1}: порожній елемент списку.");
-
-            try
-            {
-                result.Add(BookCopy.FromBookDto(dto));
-            }
-            catch (ArgumentException ex)
-            {
-                throw new DomainException($"Запис {i + 1}: {ex.Message}", ex);
-            }
+            result.Add(ToCopy(dtos[i], i + 1));
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// Потоковий варіант: DeserializeAsyncEnumerable віддає елементи по одному, без списку в пам'яті.
+    /// [EnumeratorCancellation] змушує токен із WithCancellation потрапити в параметр ct.
+    /// </summary>
+    public async IAsyncEnumerable<BookCopy> StreamAsync(
+        string path, [EnumeratorCancellation] CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
+            FileShare.Read, 4096, useAsync: true);
+
+        int number = 0;
+        await foreach (BookDto? dto in JsonSerializer.DeserializeAsyncEnumerable<BookDto>(stream, Options, ct))
+        {
+            ct.ThrowIfCancellationRequested();
+            number++;
+            yield return ToCopy(dto, number); // yield не може стояти в try/catch, тому мапінг винесено окремо
+        }
+    }
+
+    // Один шлях перетворення запису для обох варіантів: однакові правила й повідомлення про помилку.
+    private static BookCopy ToCopy(BookDto? dto, int number)
+    {
+        if (dto is null)
+            throw new DomainException($"Запис {number}: порожній елемент списку.");
+
+        try
+        {
+            return BookCopy.FromBookDto(dto);
+        }
+        catch (ArgumentException ex)
+        {
+            throw new DomainException($"Запис {number}: {ex.Message}", ex);
+        }
     }
 }

@@ -544,7 +544,7 @@ for (int i = 0; i < dtos.Count; i++)
 
     dotnet test                       # або: dotnet test tests/Core.Tests
 
-13 тестів, диск не використовується (сховище `InMemoryLibraryStore`; два тести мають тимчасовий файл у
+Основних тестів 13, диск не використовується (сховище `InMemoryLibraryStore`; два тести мають тимчасовий файл у
 `Path.GetTempPath()`, який видаляється у `finally`), жодних посилань на Cli. Дані тестів — `TestData`.
 
 | Тест | Що перевіряє | Очікуваний результат |
@@ -561,3 +561,74 @@ for (int i = 0; i < dtos.Count; i++)
 | `ImportAsync_SkipsExistingIds_AndRaisesEventPerAddedRecord` | ідемпотентність і події | 2, потім 0 доданих; 2 події |
 
 Тест події не потребує ні консолі, ні диска: достатньо підписатися на `Changed` і порахувати аргументи.
+
+### Додаткове завдання (лабораторна 8)
+
+Тестів тепер 20: 13 основних і 7 додаткових (`ExtraImportTests`). Прапорці Cli:
+`--stream`, `--progress`, `--timeout <мс>` (разом з `--import-async`, `--generate N`, `--cancel-after <мс>`).
+
+**1. Потоковий імпорт через `IAsyncEnumerable<BookCopy>`.** `IBookStreamImporter.StreamAsync(path)` реалізовано
+в `JsonBookImporter` як ітератор на `JsonSerializer.DeserializeAsyncEnumerable`: записи віддаються по одному
+(`yield return`), весь список у пам'яті не збирається. Параметр токена має атрибут `[EnumeratorCancellation]`,
+тому токен, переданий викликачем через `.WithCancellation(ct)`, потрапляє всередину ітератора:
+
+```csharp
+public async IAsyncEnumerable<BookCopy> StreamAsync(
+    string path, [EnumeratorCancellation] CancellationToken ct = default) { ... }
+
+await foreach (BookCopy item in importer.StreamAsync(path).WithCancellation(ct)) { ... }
+```
+
+Тест `StreamAsync_TokenFromWithCancellation_StopsIteration` це доводить: після першого запису токен
+скасовується, і ітерація зупиняється. Якщо прибрати атрибут, тест падає («No exception was thrown»): токен
+із `WithCancellation` до методу не доходить і файл дочитується до кінця. Мапінг запису в примірник
+(`ToCopy`) спільний для спискового й потокового варіантів, тож правила й повідомлення «Запис N: …» однакові
+(у ітераторі `yield` не може стояти в `try/catch`, тому мапінг винесено окремо).
+
+    dotnet run --project src/Cli -f net10.0 -- --import-async --stream --generate 100000
+
+**2. Зв'язані токени.** `LendingService.ImportWithTimeoutAsync` об'єднує токен користувача (Ctrl+C) і таймер
+у `CancellationTokenSource.CreateLinkedTokenSource(userToken, timeoutToken)`. Якщо `OperationCanceledException`
+виникло через таймер (`timeoutCts.IsCancellationRequested && !userToken.IsCancellationRequested`), кидається
+`TimeoutException` з `inner`; скасування користувачем лишається `OperationCanceledException`. Cli розрізняє
+їх: «Імпорт скасовано.» (код виходу 2) і «Імпорт перервано за таймаутом: …» (код 3). Тести: `HangingImporter`
+(ніколи не завершується сам) доводить `TimeoutException`; скасування користувачем дає
+`OperationCanceledException`, а не `TimeoutException`; швидкий імпорт нічого не кидає.
+
+    dotnet run --project src/Cli -f net10.0 -- --import-async --generate 2000000 --timeout 20
+
+**3. `IProgress<int>`.** `ImportAsync(importer, path, ct, progress)` повідомляє відсотки 0–100 (лише коли
+відсоток змінився; для порожнього списку одразу 100). Cli малює їх через `\r` у рядку `Імпорт: 100%`. Підписник
+у Cli — власний `SyncProgress<T>`, а не стандартний `Progress<T>`: у консольному застосунку без контексту
+синхронізації `Progress<T>` викликає обробник через пул потоків, тож відсотки могли б надрукуватися після
+завершення імпорту або не по порядку. Тести збирають значення в список: `25, 50, 75, 100`.
+
+    dotnet run --project src/Cli -f net10.0 -- --import-async --generate 100000 --progress
+
+**4. Покриття.**
+
+    dotnet test --collect:"XPlat Code Coverage"
+
+Звіт `coverage.cobertura.xml` з'являється в `tests/Core.Tests/TestResults/<guid>/` (каталог у `.gitignore`).
+Результат для всього Core: **35,6 % рядків і 27,2 % гілок**. По ключових класах (рядки):
+
+| Клас | Покриття |
+|------|---------:|
+| `DomainException`, `LibraryChangedEventArgs`, `ReaderLine`, `EnumerableExtensions` | 100 % |
+| `JsonBookImporter` | 90 % |
+| `InMemoryLibraryStore` | 85,7 % |
+| `BookCopy` | 83,3 % |
+| `LendingService` | 65 % |
+| `Loan` | 54,2 % |
+| `Reader` | 46,8 % |
+| `ReportService` | 31,7 % |
+| `FileLibraryStore`, `CachingLibraryStore`, `BookCsvImporter`, `BookJsonImporter`, `LibraryMixedImporter`, `SampleData`, `ReportBenchmark`, DTO-записи | 0 % |
+
+*Що не покрито і чому це прийнятно.* Нульове покриття мають: (а) синхронні імпортери CSV/JSON/змішані з
+лабораторної 3, які перевіряються запуском (`data/sample*.csv`) і не є ядром цієї лаби; (б) `FileLibraryStore`
+і `CachingLibraryStore`: за вимогою лаби тести працюють із сховищем у пам'яті й не торкаються диска; (в) допоміжний
+код демо (`SampleData`, `ReportBenchmark`) і DTO-записи без логіки. Найслабше місце в самій логіці: `ReportService`
+(31,7 %): покрито `OverdueLoans`, `TopReaders` і порожній `Totals`, а `ByPublisher`, `OverdueWithTitles`,
+`PopularBooks`, `ByPublisherQuery` і непорожній `Totals` тестами не охоплені; це наступний кандидат на тести.
+Класи правил предметної області й нового асинхронного імпорту (`BookCopy`, `JsonBookImporter`,
+`DomainException`) покриті переважно. Загальна цифра занижена нульовими класами, а не ядром.

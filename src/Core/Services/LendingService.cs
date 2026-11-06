@@ -78,23 +78,88 @@ public sealed class LendingService(ILibraryStore store, IEnumerable<INotificatio
     /// Асинхронний імпорт каталогу: імпортер приходить параметром (ручний DI), кожен доданий запис
     /// піднімає подію BookAdded. Уже наявні id пропускаються, тож повторний імпорт нічого не дублює.
     /// </summary>
-    public async Task<int> ImportAsync(IBookImporter importer, string path, CancellationToken ct = default)
+    /// <param name="progress">Необов'язковий звіт про хід: відсотки 0–100, лише коли відсоток змінився.</param>
+    public async Task<int> ImportAsync(
+        IBookImporter importer, string path, CancellationToken ct = default, IProgress<int>? progress = null)
     {
         ArgumentNullException.ThrowIfNull(importer);
         ct.ThrowIfCancellationRequested();
 
         IReadOnlyList<BookCopy> items = await importer.LoadAsync(path, ct);
+        int total = items.Count;
+        int processed = 0;
+        int lastPercent = -1;
         int added = 0;
         foreach (BookCopy item in items)
         {
             ct.ThrowIfCancellationRequested();
-            if (_store.GetCopy(item.Id) is not null) continue; // ідемпотентність імпорту
+            processed++;
+            if (_store.GetCopy(item.Id) is null) // ідемпотентність імпорту: наявні id пропускаємо
+            {
+                _store.AddCopy(item);
+                OnChanged(item.Id, LibraryChangeKind.BookAdded);
+                added++;
+            }
+
+            ReportProgress(progress, processed, total, ref lastPercent);
+        }
+
+        if (total == 0)
+            progress?.Report(100);
+
+        return added;
+    }
+
+    /// <summary>
+    /// Імпорт з тайм-аутом. Токен користувача (Ctrl+C) і таймер об'єднуються в один зв'язаний токен;
+    /// якщо спрацював саме таймер, кидається TimeoutException, а скасування користувачем лишається
+    /// OperationCanceledException — так їх можна відрізнити.
+    /// </summary>
+    public async Task<int> ImportWithTimeoutAsync(
+        IBookImporter importer, string path, TimeSpan timeout,
+        CancellationToken ct = default, IProgress<int>? progress = null)
+    {
+        using var timeoutCts = new CancellationTokenSource(timeout);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);
+        try
+        {
+            return await ImportAsync(importer, path, linked.Token, progress);
+        }
+        catch (OperationCanceledException ex) when (timeoutCts.IsCancellationRequested && !ct.IsCancellationRequested)
+        {
+            throw new TimeoutException($"Імпорт перевищив ліміт часу {timeout.TotalMilliseconds:N0} мс.", ex);
+        }
+    }
+
+    /// <summary>
+    /// Потоковий імпорт: записи обробляються по одному (await foreach), весь файл не тримається в пам'яті.
+    /// Токен проходить у ітератор через WithCancellation завдяки [EnumeratorCancellation] в імпортері.
+    /// </summary>
+    public async Task<int> ImportStreamAsync(IBookStreamImporter importer, string path, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(importer);
+        ct.ThrowIfCancellationRequested();
+
+        int added = 0;
+        await foreach (BookCopy item in importer.StreamAsync(path).WithCancellation(ct))
+        {
+            ct.ThrowIfCancellationRequested();
+            if (_store.GetCopy(item.Id) is not null) continue;
             _store.AddCopy(item);
             OnChanged(item.Id, LibraryChangeKind.BookAdded);
             added++;
         }
 
         return added;
+    }
+
+    private static void ReportProgress(IProgress<int>? progress, int processed, int total, ref int lastPercent)
+    {
+        if (progress is null) return;
+        int percent = processed * 100 / total;
+        if (percent == lastPercent) return; // не засмічуємо підписника однаковими значеннями
+        lastPercent = percent;
+        progress.Report(percent);
     }
 
     public IReadOnlyList<BookCopy> All() => _store.ListCopies();

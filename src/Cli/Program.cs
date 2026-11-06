@@ -467,7 +467,8 @@ void RunLazyDemo(LendingService lazyService)
 }
 
 // Лабораторна 8: асинхронний імпорт каталогу видань зі скасуванням.
-// -- --import-async [шлях.json] [--cancel-after <мс>] [--generate <кількість>] [--file]
+// -- --import-async [шлях.json] [--cancel-after <мс>] [--timeout <мс>] [--generate <кількість>]
+//                    [--stream] [--progress] [--file]
 async Task<int> RunImportAsync()
 {
     ILibraryStore importStore = StoreFactory.Create(args);
@@ -479,6 +480,15 @@ async Task<int> RunImportAsync()
     int cancelAt = Array.IndexOf(args, "--cancel-after");
     if (cancelAt >= 0 && cancelAt + 1 < args.Length && int.TryParse(args[cancelAt + 1], out int cancelMs))
         cts.CancelAfter(TimeSpan.FromMilliseconds(cancelMs));
+
+    // --timeout: окремий таймер (зв'язаний токен у сервісі), щоб відрізнити його від Ctrl+C.
+    int timeoutAt = Array.IndexOf(args, "--timeout");
+    int timeoutMs = timeoutAt >= 0 && timeoutAt + 1 < args.Length && int.TryParse(args[timeoutAt + 1], out int t) ? t : 0;
+
+    bool useStream = args.Contains("--stream");
+    IProgress<int>? progress = args.Contains("--progress")
+        ? new SyncProgress<int>(percent => Console.Write($"\r  Імпорт: {percent,3}%"))
+        : null;
 
     int pathAt = Array.IndexOf(args, "--import-async") + 1;
     string importPath = pathAt < args.Length && !args[pathAt].StartsWith("--")
@@ -507,15 +517,33 @@ async Task<int> RunImportAsync()
             Console.WriteLine($"Згенеровано {generateCount:N0} записів у тимчасовому файлі.");
         }
 
-        int added = await importService.ImportAsync(new JsonBookImporter(), importPath, cts.Token);
+        var importer = new JsonBookImporter();
+        int added;
+        if (useStream)
+            added = await importService.ImportStreamAsync(importer, importPath, cts.Token);
+        else if (timeoutMs > 0)
+            added = await importService.ImportWithTimeoutAsync(
+                importer, importPath, TimeSpan.FromMilliseconds(timeoutMs), cts.Token, progress);
+        else
+            added = await importService.ImportAsync(importer, importPath, cts.Token, progress);
+
+        if (progress is not null)
+            Console.WriteLine(); // завершити рядок із відсотками
         Console.WriteLine($"Сховище: {importStore.GetType().Name}");
-        Console.WriteLine($"Імпортовано записів: {added}");
+        Console.WriteLine($"Імпортовано записів: {added}" + (useStream ? " (потоково)" : ""));
         return 0;
     }
     catch (OperationCanceledException)
     {
+        Console.WriteLine();
         Console.WriteLine("Імпорт скасовано.");
         return 2;
+    }
+    catch (TimeoutException ex)
+    {
+        Console.WriteLine();
+        Console.WriteLine($"Імпорт перервано за таймаутом: {ex.Message}");
+        return 3;
     }
     catch (DomainException ex)
     {
