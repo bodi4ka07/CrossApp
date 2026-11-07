@@ -1,5 +1,6 @@
 ﻿using Core;
 using Core.Abstractions;
+using Core.Configuration;
 using Core.Domain;
 using Core.Dto;
 using Core.Events;
@@ -7,6 +8,35 @@ using Core.Import;
 using Core.Reports;
 using Core.Services;
 using Core.Storage;
+using Microsoft.Extensions.Configuration;
+
+// Пошкоджений файл даних (StorageException) показується зрозумілим повідомленням, а не стектрейсом.
+AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+{
+    if (e.ExceptionObject is StorageException storageError)
+    {
+        Console.WriteLine($"Помилка даних: {storageError.Message}");
+        Environment.Exit(1);
+    }
+};
+
+// Лабораторна 9: конфігурація. Файл даних, строк видачі й рівень логу беруться з appsettings.json,
+// user-secrets, змінних CROSSAPP_… та аргументів, а не з літералів у коді.
+IConfiguration appConfig;
+AppOptions appOptions;
+try
+{
+    appConfig = AppSettings.Build(args);
+    appOptions = AppSettings.Bind(appConfig);
+}
+catch (Exception ex) when (ex is FileNotFoundException or InvalidDataException or FormatException or InvalidOperationException)
+{
+    Console.WriteLine($"Не вдалося прочитати конфігурацію: {ex.Message}");
+    return 2;
+}
+
+string dataFilePath = appOptions.Storage.ResolveFullPath(AppContext.BaseDirectory);
+string samplesDir = Path.Combine(AppContext.BaseDirectory, "samples"); // приклади копіюються поруч із програмою
 
 // Лабораторна 6: події сервісу, підписка з Cli (логи в консоль і в logs/app.log).
 if (args.Contains("--events"))
@@ -31,6 +61,10 @@ string? reportCommand = args.FirstOrDefault(a => !a.StartsWith("--"));
 if (reportCommand is not null && reportCommand.StartsWith("report-"))
     return RunReport(reportCommand);
 
+// Лабораторна 9: експорт/імпорт усієї колекції в JSON і перегляд налаштувань.
+if (reportCommand is "export" or "import" or "config")
+    return RunDataCommand(reportCommand);
+
 // Без аргументів або лише з --file: сервісний сценарій лабораторної 5.
 // Старий імпорт (лаб. 3) тепер запускається з явним шляхом: -- data/sample.csv
 if (args.Length == 0 || args.All(a => a is "--file" or "--cache" or "--lending"))
@@ -41,19 +75,19 @@ if (args.Length == 0 || args.All(a => a is "--file" or "--cache" or "--lending")
 
 if (args.Contains("--domain"))
 {
-    string domainArgPath = args.FirstOrDefault(a => a != "--domain") ?? Path.Combine("data", "sample.csv");
+    string domainArgPath = args.FirstOrDefault(a => a != "--domain") ?? Path.Combine(samplesDir, "sample.csv");
     RunDomainDemo(domainArgPath);
     return 0;
 }
 
 if (args.Contains("--mixed"))
 {
-    string mixedArgPath = args.FirstOrDefault(a => a != "--mixed") ?? Path.Combine("data", "sample-mixed.csv");
+    string mixedArgPath = args.FirstOrDefault(a => a != "--mixed") ?? Path.Combine(samplesDir, "sample-mixed.csv");
     RunMixedDemo(mixedArgPath);
     return 0;
 }
 
-string path = args.Length > 0 ? args[0] : Path.Combine("data", "sample.csv");
+string path = args.Length > 0 ? args[0] : Path.Combine(samplesDir, "sample.csv");
 
 if (!File.Exists(path))
 {
@@ -239,13 +273,13 @@ static void TryDo(string title, Action action)
 void RunLendingDemo(bool useFile)
 {
     // Composition root: вибір сховища делеговано StoreFactory (він теж у Cli).
-    ILibraryStore store = StoreFactory.Create(args);
-    var service = new LendingService(store);
+    ILibraryStore store = StoreFactory.Create(args, dataFilePath);
+    var service = new LendingService(store, loanDays: appOptions.Library.LoanDays);
     DateOnly lendToday = DateOnly.FromDateTime(DateTime.Today);
 
     Console.WriteLine($"Сховище: {store.GetType().Name}");
     if (useFile)
-        Console.WriteLine($"Файл: {StoreFactory.DataPath}");
+        Console.WriteLine($"Файл: {dataFilePath}");
 
     Console.WriteLine();
     Console.WriteLine("=== Сценарій 1: успіх ===");
@@ -282,8 +316,8 @@ void RunLendingDemo(bool useFile)
 
 void RunEventsDemo()
 {
-    ILibraryStore store = StoreFactory.Create(args);
-    var service = new LendingService(store);
+    ILibraryStore store = StoreFactory.Create(args, dataFilePath);
+    var service = new LendingService(store, loanDays: appOptions.Library.LoanDays);
     DateOnly today = DateOnly.FromDateTime(DateTime.Today);
 
     // Лог-файл живе в Cli: Core про файлову систему для логів нічого не знає.
@@ -337,8 +371,8 @@ void RunExtraDemo()
     // --- Додаткове 1: приймачі сповіщень передаються сервісу через конструктор (ручний DI) ---
     string sinkLogPath = Path.Combine(AppContext.BaseDirectory, "logs", "sinks.log");
     INotificationSink[] sinks = [new ConsoleSink(), new FileSink(sinkLogPath)];
-    ILibraryStore sinkStore = StoreFactory.Create(args);
-    var sinkService = new LendingService(sinkStore, sinks);
+    ILibraryStore sinkStore = StoreFactory.Create(args, dataFilePath);
+    var sinkService = new LendingService(sinkStore, sinks, appOptions.Library.LoanDays);
     DateOnly sinkToday = DateOnly.FromDateTime(DateTime.Today);
 
     Console.WriteLine("=== Додаткове 1: INotificationSink (ConsoleSink + FileSink) ===");
@@ -351,7 +385,7 @@ void RunExtraDemo()
     // --- Додаткове 2: Action<string> як параметр методу імпорту ---
     Console.WriteLine();
     Console.WriteLine("=== Додаткове 2: Action<string> у BookCsvImporter.Load ===");
-    string csvFile = Path.Combine("data", "sample.csv");
+    string csvFile = Path.Combine(samplesDir, "sample.csv");
     if (!File.Exists(csvFile))
     {
         Console.WriteLine($"Файл не знайдено: {Path.GetFullPath(csvFile)}");
@@ -369,8 +403,8 @@ void RunExtraDemo()
 
 int RunReport(string command)
 {
-    ILibraryStore reportStore = StoreFactory.Create(args);
-    var reportService = new LendingService(reportStore);
+    ILibraryStore reportStore = StoreFactory.Create(args, dataFilePath);
+    var reportService = new LendingService(reportStore, loanDays: appOptions.Library.LoanDays);
 
     switch (command)
     {
@@ -378,7 +412,7 @@ int RunReport(string command)
             PrintReaders(ReportService.TopReaders(reportService.AllReaders(), 5));
             break;
         case "report-overdue":
-            PrintOverdue(ReportService.OverdueLoans(reportService.AllReaders(), DateOnly.FromDateTime(DateTime.Today)));
+            PrintOverdue(ReportService.OverdueLoans(reportService.AllReaders(), DateOnly.FromDateTime(DateTime.Today), appOptions.Library.LoanDays));
             break;
         case "report-groups":
             IReadOnlyList<GroupSummary> groups = ReportService.ByPublisher(reportService.All());
@@ -397,7 +431,7 @@ int RunReport(string command)
             break;
         case "report-join":
             IReadOnlyList<OverdueDetail> details = ReportService.OverdueWithTitles(
-                reportService.AllReaders(), reportService.All(), DateOnly.FromDateTime(DateTime.Today));
+                reportService.AllReaders(), reportService.All(), DateOnly.FromDateTime(DateTime.Today), appOptions.Library.LoanDays);
             if (details.Count == 0)
                 Console.WriteLine("  (прострочених немає)");
             foreach (OverdueDetail d in details)
@@ -471,8 +505,8 @@ void RunLazyDemo(LendingService lazyService)
 //                    [--stream] [--progress] [--file]
 async Task<int> RunImportAsync()
 {
-    ILibraryStore importStore = StoreFactory.Create(args);
-    var importService = new LendingService(importStore);
+    ILibraryStore importStore = StoreFactory.Create(args, dataFilePath);
+    var importService = new LendingService(importStore, loanDays: appOptions.Library.LoanDays);
 
     using var cts = new CancellationTokenSource();
     Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
@@ -493,7 +527,7 @@ async Task<int> RunImportAsync()
     int pathAt = Array.IndexOf(args, "--import-async") + 1;
     string importPath = pathAt < args.Length && !args[pathAt].StartsWith("--")
         ? args[pathAt]
-        : Path.Combine("data", "sample.json");
+        : Path.Combine(samplesDir, "sample.json");
 
     // Для демо скасування: згенерувати великий тимчасовий файл (видаляється у finally).
     string? generatedPath = null;
@@ -565,4 +599,70 @@ async Task<int> RunImportAsync()
         if (generatedPath is not null && File.Exists(generatedPath))
             File.Delete(generatedPath);
     }
+}
+
+// Лабораторна 9: export (поточне сховище → JSON-файл із конфігурації), import (JSON → пам'ять), config.
+int RunDataCommand(string command)
+{
+    Console.WriteLine($"Профіль    : {appOptions.EnvironmentName} (рівень логу {appOptions.Logging.MinimumLevel})");
+    Console.WriteLine($"Файл даних : {dataFilePath}");
+
+    // Секрет ніколи не друкуємо: лише факт наявності й довжина.
+    string? apiKey = appConfig["Integration:ApiKey"];
+    Console.WriteLine(apiKey is null ? "ApiKey     : не заданий" : $"ApiKey     : присутній, довжина {apiKey.Length}");
+
+    if (appOptions.Logging.IsDetailed)
+        Console.WriteLine($"[debug] базовий каталог: {AppContext.BaseDirectory}; поточний каталог: {Environment.CurrentDirectory}");
+
+    try
+    {
+        switch (command)
+        {
+            case "export":
+                ILibraryStore source = StoreFactory.Create(args, dataFilePath);
+                IReadOnlyList<BookCopy> exportCopies = source.ListCopies();
+                IReadOnlyList<Reader> exportReaders = source.ListReaders();
+                LibraryJson.Write(dataFilePath, exportCopies, exportReaders);
+                if (appOptions.Logging.IsDetailed)
+                    Console.WriteLine($"[debug] записано в {dataFilePath}.tmp, потім File.Move з заміною");
+                Console.WriteLine($"Експортовано: примірників {exportCopies.Count}, читачів {exportReaders.Count}, " +
+                    $"видач {CountLoans(exportReaders)}.");
+                break;
+
+            case "import":
+                if (!File.Exists(dataFilePath))
+                {
+                    Console.WriteLine("Файл даних не знайдено. Спершу виконайте: export");
+                    return 1;
+                }
+
+                (List<BookCopy> importedCopies, List<Reader> importedReaders) = LibraryJson.Read(dataFilePath);
+                var imported = new InMemoryLibraryStore(importedCopies, importedReaders);
+                Console.WriteLine($"Імпортовано: примірників {importedCopies.Count}, читачів {importedReaders.Count}, " +
+                    $"видач {CountLoans(importedReaders)}.");
+                foreach (BookCopy c in imported.ListCopies().Take(5))
+                    Console.WriteLine($"  {c}");
+                break;
+        }
+
+        return 0;
+    }
+    catch (StorageException ex)
+    {
+        Console.WriteLine($"Помилка даних: {ex.Message}");
+        return 1;
+    }
+    catch (ArgumentException ex) when (command == "import")
+    {
+        Console.WriteLine($"Помилка даних: файл містить повторювані id ({ex.Message})");
+        return 1;
+    }
+}
+
+static int CountLoans(IReadOnlyList<Reader> readers)
+{
+    int loans = 0;
+    foreach (Reader reader in readers)
+        loans += reader.Loans.Count;
+    return loans;
 }

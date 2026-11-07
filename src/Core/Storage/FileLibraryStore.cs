@@ -1,7 +1,5 @@
-using System.Text.Json;
 using Core.Abstractions;
 using Core.Domain;
-using Core.Dto;
 
 namespace Core.Storage;
 
@@ -9,11 +7,10 @@ namespace Core.Storage;
 /// Файлове сховище: кеш у пам'яті, дозавантаження при першому зверненні,
 /// запис на диск після кожної зміни. На диск ідуть DTO, а не сутності;
 /// при читанні FromDto проходить ті самі інваріанти, що й створення.
+/// Шлях до файлу приходить ззовні (з конфігурації), сховище його не вигадує.
 /// </summary>
 public sealed class FileLibraryStore(string path) : ILibraryStore
 {
-    private static readonly JsonSerializerOptions Options = new() { WriteIndented = true };
-
     private readonly Dictionary<string, BookCopy> _copies = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Reader> _readers = new(StringComparer.OrdinalIgnoreCase);
     private readonly string _path = Path.GetFullPath(path);
@@ -25,37 +22,18 @@ public sealed class FileLibraryStore(string path) : ILibraryStore
 
         if (File.Exists(_path))
         {
-            LibraryFileDto? data = JsonSerializer.Deserialize<LibraryFileDto>(File.ReadAllText(_path));
-            if (data is not null)
-            {
-                foreach (BookCopyDto dto in data.Copies ?? [])
-                {
-                    BookCopy copy = BookCopy.FromDto(dto);
-                    _copies[copy.Id] = copy;
-                }
-
-                foreach (ReaderFileDto item in data.Readers ?? [])
-                {
-                    Reader reader = Reader.FromDto(item.Reader, item.Loans ?? []);
-                    _readers[reader.Id] = reader;
-                }
-            }
+            (List<BookCopy> copies, List<Reader> readers) = LibraryJson.Read(_path);
+            foreach (BookCopy copy in copies)
+                _copies[copy.Id] = copy;
+            foreach (Reader reader in readers)
+                _readers[reader.Id] = reader;
         }
 
         _loaded = true;
     }
 
-    private void Flush()
-    {
-        var data = new LibraryFileDto(
-            _copies.Values.Select(c => c.ToDto()).ToList(),
-            _readers.Values
-                .Select(r => new ReaderFileDto(r.ToDto(), r.Loans.Select(l => l.ToDto()).ToList()))
-                .ToList());
-
-        Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-        File.WriteAllText(_path, JsonSerializer.Serialize(data, Options));
-    }
+    // Формат файлу, кирилиця й атомарний запис (.tmp + File.Move) — в одному місці, у LibraryJson.
+    private void Flush() => LibraryJson.Write(_path, _copies.Values, _readers.Values);
 
     public IReadOnlyList<BookCopy> ListCopies()
     {

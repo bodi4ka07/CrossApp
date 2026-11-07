@@ -8,9 +8,10 @@ namespace Core.Services;
 /// Бізнес-операції бібліотеки. Залежить лише від інтерфейсу ILibraryStore,
 /// слів «File» чи «Dictionary» тут немає. Інваріанти перевіряють сутності.
 /// </summary>
-public sealed class LendingService(ILibraryStore store, IEnumerable<INotificationSink>? sinks = null)
+public sealed class LendingService(
+    ILibraryStore store, IEnumerable<INotificationSink>? sinks = null, int loanDays = LendingService.LoanPeriodDays)
 {
-    /// <summary>На скільки днів видається примірник (для DueDate в події).</summary>
+    /// <summary>Строк видачі за замовчуванням, дн. У застосунку його задає конфігурація (Library:LoanDays).</summary>
     public const int LoanPeriodDays = 14;
 
     private readonly ILibraryStore _store = store ?? throw new ArgumentNullException(nameof(store));
@@ -20,6 +21,10 @@ public sealed class LendingService(ILibraryStore store, IEnumerable<INotificatio
 
     // Додатково: приймачі, передані через конструктор (альтернатива події, див. README).
     private readonly List<INotificationSink> _sinks = sinks?.ToList() ?? [];
+
+    private readonly int _loanDays = loanDays > 0
+        ? loanDays
+        : throw new ArgumentOutOfRangeException(nameof(loanDays), loanDays, "Строк видачі має бути додатним.");
 
     private void OnChanged(string copyId, LibraryChangeKind kind, string? readerId = null, DateOnly? dueDate = null)
     {
@@ -54,7 +59,7 @@ public sealed class LendingService(ILibraryStore store, IEnumerable<INotificatio
         Loan loan = reader.TakeLoan(NewId("L"), copy, issuedOn); // перевірки лімітів і стану — в домені
         _store.UpdateCopy(copy);
         _store.UpdateReader(reader);
-        OnChanged(copy.Id, LibraryChangeKind.CopyIssued, reader.Id, issuedOn.AddDays(LoanPeriodDays));
+        OnChanged(copy.Id, LibraryChangeKind.CopyIssued, reader.Id, issuedOn.AddDays(_loanDays));
         return loan;
     }
 

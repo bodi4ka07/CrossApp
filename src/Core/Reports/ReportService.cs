@@ -58,8 +58,9 @@ public static class ReportService
 
     // Додатково 1: Join видач з примірниками → зведений DTO (прострочена видача + назва книги)
     public static IReadOnlyList<OverdueDetail> OverdueWithTitles(
-        IEnumerable<Reader> readers, IEnumerable<BookCopy> copies, DateOnly today) =>
-        OverdueLoans(readers, today)
+        IEnumerable<Reader> readers, IEnumerable<BookCopy> copies, DateOnly today,
+        int loanPeriodDays = LendingService.LoanPeriodDays) =>
+        OverdueLoans(readers, today, loanPeriodDays)
             .Join(copies,
                 line => line.CopyId,
                 copy => copy.Id,

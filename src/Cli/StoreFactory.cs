@@ -8,15 +8,13 @@ using Core.Storage;
 /// </summary>
 internal static class StoreFactory
 {
-    public static string DataPath { get; } =
-        Path.Combine(AppContext.BaseDirectory, "data", "library.json");
-
-    public static ILibraryStore Create(string[] args)
+    /// <param name="dataFilePath">Повний шлях до файлу даних; його визначає конфігурація, а не фабрика.</param>
+    public static ILibraryStore Create(string[] args, string dataFilePath)
     {
         ILibraryStore store;
         if (args.Contains("--file"))
         {
-            store = new FileLibraryStore(DataPath);
+            store = new FileLibraryStore(dataFilePath);
         }
         else
         {
