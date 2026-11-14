@@ -1,0 +1,83 @@
+@host = http://localhost:5080
+
+### Перевірка, що сервіс живий
+GET {{host}}/health
+
+### 1. CREATE: 201 Created + заголовок Location, id у відповіді
+# @name createBook
+POST {{host}}/api/books
+Content-Type: application/json
+
+{
+  "isbn": "978-966-10-5555-1",
+  "title": "Чистий код",
+  "author": "Роберт Мартін",
+  "year": 2008,
+  "copies": 3
+}
+
+### id створеної книги береться з відповіді попереднього запиту
+@bookId = {{createBook.response.body.$.id}}
+
+### 2. READ: список (200) і один запис (200)
+GET {{host}}/api/books
+
+###
+GET {{host}}/api/books/{{bookId}}
+
+### Фільтр за автором (частина імені, без урахування регістру)
+GET {{host}}/api/books?author=мартін
+
+### 3. UPDATE: повна заміна, 200 OK
+PUT {{host}}/api/books/{{bookId}}
+Content-Type: application/json
+
+{
+  "isbn": "978-966-10-5555-1",
+  "title": "Чистий код (2-ге видання)",
+  "author": "Роберт Мартін",
+  "year": 2009,
+  "copies": 5
+}
+
+### PUT з порожньою назвою: 400 + ValidationProblemDetails
+PUT {{host}}/api/books/{{bookId}}
+Content-Type: application/json
+
+{ "isbn": "978-966-10-5555-1", "title": "", "author": "Роберт Мартін", "year": 2009, "copies": 5 }
+
+### 4. DELETE: 204 No Content
+DELETE {{host}}/api/books/{{bookId}}
+
+### Після DELETE той самий id дає 404 Not Found
+GET {{host}}/api/books/{{bookId}}
+
+### Повторний DELETE теж 404
+DELETE {{host}}/api/books/{{bookId}}
+
+### --- Помилки ---
+
+### 400: кілька полів одразу
+POST {{host}}/api/books
+Content-Type: application/json
+
+{ "isbn": "", "title": "X", "author": "", "year": 1000, "copies": -1 }
+
+### 400: порожнє тіло
+POST {{host}}/api/books
+Content-Type: application/json
+
+### 400: неправильний тип поля ("copies":"abc")
+POST {{host}}/api/books
+Content-Type: application/json
+
+{ "isbn": "978-0", "title": "X", "author": "Y", "year": 2000, "copies": "abc" }
+
+### 409: повторний ISBN (виконайте двічі)
+POST {{host}}/api/books
+Content-Type: application/json
+
+{ "isbn": "978-966-10-5555-9", "title": "Дубль", "author": "Автор", "year": 2020, "copies": 1 }
+
+### 404: неіснуючий id
+GET {{host}}/api/books/nope

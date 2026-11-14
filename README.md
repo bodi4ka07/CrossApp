@@ -769,3 +769,81 @@ bash (змінна лише для однієї команди):
 Нові тести: `ConfigurationTests` (визначення шляху: відносний/абсолютний, без побічних ефектів; рівні логу;
 значення за замовчуванням) і `LibraryJsonTests` (експорт → імпорт із видачами, читабельна кирилиця без `.tmp`,
 створення відсутнього каталогу, пошкоджений JSON → `StorageException` з `inner`, порушені інваріанти, старий формат).
+
+## Лабораторна 10: Minimal API над Core (каталог книг)
+
+Друга точка входу `src/Api` працює з тим самим `Core`, що й `Cli` (Cli не змінено). `Core` не залежить від
+ASP.NET Core: у ньому лише сутність `Book`, інтерфейс `IBookStore` і `InMemoryBookStore`.
+
+    src/Core/  Domain/Book.cs, Abstractions/IBookStore.cs, Storage/InMemoryBookStore.cs
+    src/Api/   Program.cs, Contracts/ (BookDto, SaveBookRequest), Endpoints/BookEndpoints.cs, Api.http
+
+### Запуск і порт
+
+Порт зафіксовано двома способами: у `src/Api/Properties/launchSettings.json` і в аргументі `--urls`.
+
+    dotnet run --project src/Api --urls http://localhost:5080
+
+| Що | Адреса (лише Development) |
+|----|---------------------------|
+| Scalar UI | http://localhost:5080/scalar/v1 |
+| OpenAPI-документ | http://localhost:5080/openapi/v1.json |
+| Перевірка | http://localhost:5080/health |
+
+«Address already in use» означає, що порт 5080 зайнятий: закрийте попередній запуск. У Production
+(`ASPNETCORE_ENVIRONMENT=Production`) OpenAPI і Scalar не публікуються.
+
+### Маршрути
+
+| Метод | Шлях | Тіло | Коди відповідей |
+|-------|------|------|-----------------|
+| GET | `/api/books?author=` | немає | 200 (список; фільтр за частиною імені автора) |
+| GET | `/api/books/{id}` | немає | 200, 404 |
+| POST | `/api/books` | `SaveBookRequest` | 201 + `Location`, 400 (валідація), 409 (ISBN уже є) |
+| PUT | `/api/books/{id}` | `SaveBookRequest` | 200, 400, 404, 409 (ISBN іншої книги) |
+| DELETE | `/api/books/{id}` | немає | 204, 404 |
+
+`SaveBookRequest`: `isbn` (обов'язковий, до 20), `title` (до 200), `author` (до 100), `year` (1450 … поточний),
+`copies` (≥ 0). `BookDto` (відповідь): `id`, `isbn`, `title`, `author`, `year`, `copies`. `id` видає сервер.
+
+### Приклади curl
+
+    curl -i -X POST http://localhost:5080/api/books -H "Content-Type: application/json" \
+      -d '{"isbn":"978-966-10-5555-1","title":"Чистий код","author":"Роберт Мартін","year":2008,"copies":3}'
+    # HTTP/1.1 201 Created, Location: /api/books/<id>
+
+    curl -i http://localhost:5080/api/books/<id>                                  # 200
+    curl -i -X PUT http://localhost:5080/api/books/<id> -H "Content-Type: application/json" \
+      -d '{"isbn":"978-966-10-5555-1","title":"Чистий код, 2-ге вид.","author":"Роберт Мартін","year":2009,"copies":5}'
+    curl -i -X DELETE http://localhost:5080/api/books/<id>                       # 204
+    curl -i http://localhost:5080/api/books/<id>                                 # 404
+
+    # 400 з переліком полів
+    curl -i -X POST http://localhost:5080/api/books -H "Content-Type: application/json" \
+      -d '{"isbn":"","title":"X","author":"","year":1000,"copies":-1}'
+
+Без `-H "Content-Type: application/json"` сервер відповість 415. У PowerShell використовуйте `curl.exe`
+(`curl` там псевдонім `Invoke-WebRequest`). Windows PowerShell 5.1 губить лапки всередині рядка `-d '{"a":1}'`
+і сервер отримує зламаний JSON (відповідь 400, це нормальна реакція на такий запит). Надійний спосіб: записати тіло
+у файл і передати `--data-binary "@body.json"`. Кирилицю в рядку запиту кодуйте відсотками
+(`?author=%D0%BC%D0%B0%D1%80%D1%82%D1%96%D0%BD`) або користуйтеся Scalar UI чи `Api.http`. Готові запити для VS Code (REST Client) лежать у `src/Api/Api.http`.
+
+### Чому DTO окремо від доменної сутності
+
+`Book` має інваріанти й закритий конструктор, а HTTP-контракт мусить лишатися стабільним: Blazor-клієнт
+(тиждень 12) залежить від імен полів JSON. DTO дає змогу змінювати доменну модель (нові поля, EF Core на
+тижні 11) без поламки відповідей, і навпаки, не віддавати назовні зайве.
+
+### Час життя сервісів у DI
+
+`IBookStore` зареєстровано як **Singleton**: дані в пам'яті мають жити весь час роботи застосунку, інакше
+кожен запит бачив би порожній каталог (Scoped створював би сховище на запит, Transient на кожне звернення).
+Оскільки запити паралельні, `InMemoryBookStore` потокобезпечний: уся робота зі словником і перевірка
+унікальності ISBN виконуються під одним `lock`. Обробники беруть сховище параметром делегата, а не зі
+статичного поля.
+
+### Помилки
+
+Валідація → 400 `ValidationProblemDetails` (`errors`: поле → повідомлення), немає книги → 404, повторний
+ISBN (`DomainException`) → 409, неочікуваний виняток → 500 `ProblemDetails` без стектрейсу
+(`AddProblemDetails` + `UseExceptionHandler`).
