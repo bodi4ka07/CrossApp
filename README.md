@@ -797,7 +797,7 @@ ASP.NET Core: у ньому лише сутність `Book`, інтерфейс
 
 | Метод | Шлях | Тіло | Коди відповідей |
 |-------|------|------|-----------------|
-| GET | `/api/books?author=` | немає | 200 (список; фільтр за частиною імені автора) |
+| GET | `/api/books?page=&pageSize=&search=&author=` | немає | 200 (`{ items, total }`), 400 (некоректні page/pageSize) |
 | GET | `/api/books/{id}` | немає | 200, 404 |
 | POST | `/api/books` | `SaveBookRequest` | 201 + `Location`, 400 (валідація), 409 (ISBN уже є) |
 | PUT | `/api/books/{id}` | `SaveBookRequest` | 200, 400, 404, 409 (ISBN іншої книги) |
@@ -847,3 +847,30 @@ ASP.NET Core: у ньому лише сутність `Book`, інтерфейс
 Валідація → 400 `ValidationProblemDetails` (`errors`: поле → повідомлення), немає книги → 404, повторний
 ISBN (`DomainException`) → 409, неочікуваний виняток → 500 `ProblemDetails` без стектрейсу
 (`AddProblemDetails` + `UseExceptionHandler`).
+
+### Лабораторна 10, додаткове
+
+**1. Пагінація і пошук.** `GET /api/books?page=1&pageSize=20&search=...` повертає `{ "items": [...], "total": N }`,
+де `total` рахується після фільтрів, але до розбиття на сторінки. `search` шукає в назві, авторі й ISBN
+(без урахування регістру), `author` лишився окремим фільтром. За замовчуванням `page=1`, `pageSize=20`; `page < 1`
+або `pageSize` поза межами 1…100 дає 400. Порядок стабільний (назва, потім id). Це змінило формат відповіді
+списку: замість масиву тепер об'єкт.
+
+    curl.exe -i "http://localhost:5080/api/books?page=1&pageSize=2&search=code"
+
+**2. FluentValidation через endpoint filter.** Правила в `Validation/SaveBookRequestValidator.cs`, а виклик
+у `Validation/ValidationFilter<T>`: фільтр підключається до POST і PUT (`.AddEndpointFilter<ValidationFilter<SaveBookRequest>>()`),
+перевіряє тіло до обробника й повертає 400 зі словником полів. Обробники не містять перевірок: вони бачать лише
+коректні дані. Імена полів у `errors` (`Isbn`, `Title`, …) не змінилися, тож контракт для клієнта той самий.
+
+**3. `DomainException` → 409 окремим обробником.** `Infrastructure/DomainExceptionHandler` реалізує
+`IExceptionHandler`: доменний виняток стає 409 `ProblemDetails`, решта проходить далі до стандартного 500
+без деталей. Блоки `try/catch` в обробниках маршрутів прибрано. Реєстрація: `AddExceptionHandler<DomainExceptionHandler>()`.
+
+**4. Інтеграційні тести.** Проєкт `tests/Api.Tests` (xUnit + `WebApplicationFactory<Program>`): запит проходить
+через справжній конвеєр без мережі. Перевіряють: POST дає 201, GET за `Location` дає 200; цикл
+створення-читання-оновлення-видалення і 404 після видалення; 400 для порожнього, зламаного й типово хибного тіла;
+409 для повторного ISBN без деталей винятку; сторінки й пошук; документ OpenAPI. Окремо модульні тести правил
+валідатора. Для цього в `Program.cs` додано `public partial class Program;`.
+
+    dotnet test        # 87 тестів: 56 у Core.Tests і 31 в Api.Tests

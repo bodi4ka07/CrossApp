@@ -1,6 +1,10 @@
+using Api.Contracts;
 using Api.Endpoints;
+using Api.Infrastructure;
+using Api.Validation;
 using Core.Abstractions;
 using Core.Storage;
+using FluentValidation;
 using Microsoft.AspNetCore.Http;
 using Scalar.AspNetCore;
 
@@ -8,6 +12,12 @@ var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddOpenApi();
 builder.Services.AddProblemDetails(); // формат помилок RFC 9457 (application/problem+json)
+
+// Доменний виняток (DomainException) → 409 окремим обробником; решта винятків → стандартний 500 без деталей.
+builder.Services.AddExceptionHandler<DomainExceptionHandler>();
+
+// Валідація вхідних DTO: правила в SaveBookRequestValidator, запускає їх ValidationFilter на маршрутах.
+builder.Services.AddSingleton<IValidator<SaveBookRequest>, SaveBookRequestValidator>();
 
 // Тіло, що не розібралося (порожнє, зламаний JSON, "copies":"abc"), має давати 400, а не 500. У Development
 // Minimal API за замовчуванням кидає BadHttpRequestException, який UseExceptionHandler перетворює на 500.
@@ -34,3 +44,6 @@ app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
 app.MapBooks();
 
 app.Run();
+
+// Робить клас Program доступним для WebApplicationFactory<Program> в інтеграційних тестах.
+public partial class Program;
