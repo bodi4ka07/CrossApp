@@ -81,3 +81,14 @@ Content-Type: application/json
 
 ### 404: неіснуючий id
 GET {{host}}/api/books/nope
+
+### --- Додаткове: пагінація і пошук ---
+
+### Друга сторінка по 2 елементи, відповідь { items, total }
+GET {{host}}/api/books?page=2&pageSize=2
+
+### Пошук за назвою, автором або ISBN
+GET {{host}}/api/books?search=код&page=1&pageSize=20
+
+### 400: некоректні параметри сторінки
+GET {{host}}/api/books?page=0&pageSize=500

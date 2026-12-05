@@ -486,3 +486,7 @@ publish-sc/
 publish-fd/
 publish-singlefile/
 publish-trimmed/
+# SQLite (лаб. 11): файл БД відтворюється міграціями, у git лише Migrations/
+*.db
+*.db-shm
+*.db-wal

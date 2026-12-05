@@ -797,7 +797,7 @@ ASP.NET Core: у ньому лише сутність `Book`, інтерфейс
 
 | Метод | Шлях | Тіло | Коди відповідей |
 |-------|------|------|-----------------|
-| GET | `/api/books?author=` | немає | 200 (список; фільтр за частиною імені автора) |
+| GET | `/api/books?page=&pageSize=&search=&author=` | немає | 200 (`{ items, total }`), 400 (некоректні page/pageSize) |
 | GET | `/api/books/{id}` | немає | 200, 404 |
 | POST | `/api/books` | `SaveBookRequest` | 201 + `Location`, 400 (валідація), 409 (ISBN уже є) |
 | PUT | `/api/books/{id}` | `SaveBookRequest` | 200, 400, 404, 409 (ISBN іншої книги) |
@@ -847,3 +847,121 @@ ASP.NET Core: у ньому лише сутність `Book`, інтерфейс
 Валідація → 400 `ValidationProblemDetails` (`errors`: поле → повідомлення), немає книги → 404, повторний
 ISBN (`DomainException`) → 409, неочікуваний виняток → 500 `ProblemDetails` без стектрейсу
 (`AddProblemDetails` + `UseExceptionHandler`).
+
+### Лабораторна 10, додаткове
+
+**1. Пагінація і пошук.** `GET /api/books?page=1&pageSize=20&search=...` повертає `{ "items": [...], "total": N }`,
+де `total` рахується після фільтрів, але до розбиття на сторінки. `search` шукає в назві, авторі й ISBN
+(без урахування регістру), `author` лишився окремим фільтром. За замовчуванням `page=1`, `pageSize=20`; `page < 1`
+або `pageSize` поза межами 1…100 дає 400. Порядок стабільний (назва, потім id). Це змінило формат відповіді
+списку: замість масиву тепер об'єкт.
+
+    curl.exe -i "http://localhost:5080/api/books?page=1&pageSize=2&search=code"
+
+**2. FluentValidation через endpoint filter.** Правила в `Validation/SaveBookRequestValidator.cs`, а виклик
+у `Validation/ValidationFilter<T>`: фільтр підключається до POST і PUT (`.AddEndpointFilter<ValidationFilter<SaveBookRequest>>()`),
+перевіряє тіло до обробника й повертає 400 зі словником полів. Обробники не містять перевірок: вони бачать лише
+коректні дані. Імена полів у `errors` (`Isbn`, `Title`, …) не змінилися, тож контракт для клієнта той самий.
+
+**3. `DomainException` → 409 окремим обробником.** `Infrastructure/DomainExceptionHandler` реалізує
+`IExceptionHandler`: доменний виняток стає 409 `ProblemDetails`, решта проходить далі до стандартного 500
+без деталей. Блоки `try/catch` в обробниках маршрутів прибрано. Реєстрація: `AddExceptionHandler<DomainExceptionHandler>()`.
+
+**4. Інтеграційні тести.** Проєкт `tests/Api.Tests` (xUnit + `WebApplicationFactory<Program>`): запит проходить
+через справжній конвеєр без мережі. Перевіряють: POST дає 201, GET за `Location` дає 200; цикл
+створення-читання-оновлення-видалення і 404 після видалення; 400 для порожнього, зламаного й типово хибного тіла;
+409 для повторного ISBN без деталей винятку; сторінки й пошук; документ OpenAPI. Окремо модульні тести правил
+валідатора. Для цього в `Program.cs` додано `public partial class Program;`.
+
+    dotnet test        # 87 тестів: 56 у Core.Tests і 31 в Api.Tests
+
+## Лабораторна 11: EF Core + SQLite, міграції, зв'язок 1:N
+
+Каталог книг Api тепер зберігається у файлі SQLite `src/Api/data/app.db` і переживає перезапуск. Маршрути,
+DTO і формат JSON тижня 10 не змінилися: змінилася лише реєстрація сховища в `Program.cs`.
+
+### Напрямок залежностей
+
+    Core            ← доменна модель (Book) і контракт IBookStore; жодного пакета EF Core
+    Infrastructure  → Core + Microsoft.EntityFrameworkCore.Sqlite: AppDbContext, EfBookStore, Migrations/
+    Api             → Core + Infrastructure: AddDbContext + AddScoped<IBookStore, EfBookStore>
+
+    src/Infrastructure/
+    ├── Persistence/
+    │   ├── BookRow.cs                 # таблиця Books (persistence-модель, не доменна сутність)
+    │   ├── CopyRow.cs                 # таблиця Copies: інвентарний номер, стан, чи виданий
+    │   └── AppDbContext.cs            # Fluent API: ключі, довжини, унікальні індекси, 1:N + Cascade
+    ├── Migrations/                    # InitialCreate + знімок моделі (у git)
+    ├── EfBookStore.cs                 # IBookStore на EF: BookRow ↔ Book через Book.Create
+    └── SqliteConnectionStrings.cs     # відносний Data Source → абсолютний від ContentRootPath
+
+### Схема
+
+| Таблиця | Поле | Тип | Обмеження |
+|---------|------|-----|-----------|
+| Books | Id | TEXT(32) | PK, COLLATE NOCASE |
+| Books | Isbn | TEXT(20) | NOT NULL, UNIQUE |
+| Books | Title | TEXT(200) | NOT NULL |
+| Books | Author | TEXT(100) | NOT NULL |
+| Books | Year, Copies | INTEGER | NOT NULL |
+| Copies | Id | INTEGER | PK, AUTOINCREMENT |
+| Copies | BookId | TEXT(32) | NOT NULL, FK → Books.Id, ON DELETE CASCADE |
+| Copies | InventoryNumber | TEXT(32) | NOT NULL, UNIQUE |
+| Copies | Condition | TEXT(30) | NOT NULL |
+| Copies | IsIssued | INTEGER (bool) | NOT NULL |
+
+`Book.Copies` — кількість примірників у каталозі; `CopyRow` — інвентарний журнал примірників, який пише окрема
+операція інвентаризації, тому звичайний PUT його не змінює. У доменному `Book` навігації немає.
+
+### Рядок підключення
+
+Ключ `ConnectionStrings:AppDb` (у `src/Api/appsettings.json`: `Data Source=data/app.db`). Відносний шлях
+завжди рахується від каталогу проєкту Api (`ContentRootPath`), а не від поточного каталогу терміналу, тож
+`dotnet run` і `dotnet ef` працюють з одним файлом. Каталог `data/` створюється автоматично. Перевизначити:
+
+    $env:ConnectionStrings__AppDb = "Data Source=D:/tmp/catalog.db"     # PowerShell
+    export ConnectionStrings__AppDb="Data Source=/tmp/catalog.db"       # bash
+
+### Команди міграцій
+
+    dotnet tool install --global dotnet-ef --version "10.*"    # один раз на машину
+    dotnet ef migrations add InitialCreate --project src/Infrastructure --startup-project src/Api
+    dotnet ef database update --project src/Infrastructure --startup-project src/Api
+    dotnet ef migrations list --project src/Infrastructure --startup-project src/Api
+    dotnet ef migrations script --project src/Infrastructure --startup-project src/Api
+
+У Development `Program.cs` сам викликає `Database.Migrate()` під час старту; у Production схему оновлюють
+командою `dotnet ef database update`.
+
+### Як скинути БД
+
+    dotnet ef database drop --force --project src/Infrastructure --startup-project src/Api
+    dotnet ef database update --project src/Infrastructure --startup-project src/Api
+
+або просто видалити `src/Api/data/app.db` (і `app.db-shm`, `app.db-wal`, якщо є) — наступний
+`database update` чи запуск у Development відтворить схему з міграцій без правок коду.
+
+### Перевірка збереження
+
+    dotnet run --project src/Api
+    curl -s -X POST http://localhost:5080/api/books -H "Content-Type: application/json" \
+      -d '{"isbn":"978-966-03-1234-5","title":"Кобзар","author":"Тарас Шевченко","year":1840,"copies":3}'
+    # Ctrl+C, знову dotnet run --project src/Api
+    curl -s http://localhost:5080/api/books        # книга на місці
+    sqlite3 src/Api/data/app.db ".tables"          # Books  Copies  __EFMigrationsHistory
+
+Повторний POST з тим самим ISBN дає 409 `ProblemDetails`: `EfBookStore` перевіряє ISBN до вставки, а
+`DbUpdateException` з `UNIQUE constraint failed` (гонка двох запитів) теж перетворює на `DomainException`.
+
+### Чому міграції, а не EnsureCreated
+
+`EnsureCreated` створює схему лише для порожньої БД і не вміє її змінювати: після зміни моделі базу довелося б
+видаляти разом з даними. Міграції описують кожну зміну схеми як клас з `Up`/`Down`, зберігаються в git разом
+з кодом, а таблиця `__EFMigrationsHistory` показує, які з них уже застосовано. Тому будь-яка копія репозиторію
+відтворює ту саму схему командою `dotnet ef database update`, а наступні зміни застосовуються без втрати даних.
+
+### Тести
+
+`tests/Api.Tests` використовують `ApiFactory`: кожна фабрика отримує власний тимчасовий файл SQLite і проганяє
+міграції під час старту. `PersistenceTests` запускає Api двічі над одним файлом і перевіряє, що книга,
+створена до «перезапуску», читається після нього, а повторний ISBN дає 409.
