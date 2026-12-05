@@ -7,10 +7,10 @@ namespace Api.Tests;
 
 /// <summary>
 /// Інтеграційні тести над справжнім конвеєром ASP.NET Core (WebApplicationFactory): запит іде через
-/// маршрутизацію, біндинг, фільтр валідації й обробники винятків, лише без мережі. Одна фабрика на клас,
-/// тож сховище спільне; кожен тест бере унікальний ISBN.
+/// маршрутизацію, біндинг, фільтр валідації, обробники винятків і SQLite (тимчасовий файл), лише без мережі. Одна фабрика на клас,
+/// тож база спільна; кожен тест бере унікальний ISBN.
 /// </summary>
-public class BookApiTests(WebApplicationFactory<Program> factory) : IClassFixture<WebApplicationFactory<Program>>
+public class BookApiTests(ApiFactory factory) : IClassFixture<ApiFactory>
 {
     private readonly HttpClient _client = factory.CreateClient();
 
